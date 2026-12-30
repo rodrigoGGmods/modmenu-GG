@@ -93,37 +93,28 @@ CollapseAdd_Toggle_The toggle
 CollapseAdd_Button_The button
 ```
 
-#### KittyMemory patching usage:
-```cpp
-MemoryPatch::createWithHex([Lib Name], [offset], "[hex. With or without spaces]");
-[Struct].get_CurrBytes().Modify();
-[Struct].get_CurrBytes().Restore();
+#### Patching usage:
 
-[Struct].get_TargetAddress();
-[Struct].get_PatchSize();
-[Struct].get_CurrBytes().c_str();
-
-//Example
-hexPatches.GodMode = MemoryPatch::createWithHex(targetLibName, string2Offset(OBFUSCATE("0x123456")), OBFUSCATE("00 00 80 D2 C0 03 5F D6"));
-hexPatches.GodMode.Modify();
-hexPatches.GodMode.Restore();
-```
+The address can be an offset or a symbol, and the patch can be hex (with or without spaces) or assembly. Strings are automatically obfuscated!
 
 ```cpp
-// Patching offsets directly. Strings are automatically obfuscated!
-PATCH("libFileB.so", "0x20D3A8", "00 00 A0 E3 1E FF 2F E1");
-PATCH_SYM("_SymbolExample", "00 00 A0 E3 1E FF 2F E1");
+PATCH("libil2cpp.so", "0x20D3A8", "00 00 80 D2 C0 03 5F D6");
+PATCH("libil2cpp.so", "_SymbolExample", "mov x0, #1; ret");
 
 //Switchable patches
-PATCH_SWITCH("libil2cpp.so", "0x200000", "00 00 A0 E3 1E FF 2F E1", boolean);;
-PATCH_SYM_SWITCH("libNativeGame.so", "_SymbolExample", "00 00 A0 E3 1E FF 2F E1", boolean);
+PATCH_SWITCH("libil2cpp.so", "0x200000", "C0 03 5F D6", boolean);
 
 //Restore patched offset to original
-RESTORE("libil2cpp.so", "0x400000");
-RESTORE_SYM("libil2cpp.so", "_SymbolExample");
+RESTORE("libil2cpp.so", "0x20D3A8");
+
+//Relative to another offset or symbol
+rPATCH("libil2cpp.so", "_SymbolExample", "0x5F", "ret");
+
+//Values known only at runtime, like the value of a SeekBar. Call it again to change the value
+dPATCH("libil2cpp.so", "0x200000", "mov w0, #%d; ret", value);
 ```
 
-Example: https://github.com/MJx0/KittyMemory/blob/master/Android/test/src/main.cpp
+If the library is not loaded, or the address is wrong, the patch is ignored and the reason is written to logcat (tag `Mod_Menu`).
 
 Use an online ARM assembly converter like ARMConverter to convert ARM to HEX: https://armconverter.com/
 
@@ -134,6 +125,11 @@ Strings for macros are automatically obfuscated. No need to obfuscate!
 ```cpp
 HOOK("libFileB.so", "0x123456", FunctionExample, old_FunctionExample);
 HOOK_NO_ORIG("libFileC.so", "0x123456", FunctionExample);
-HOOKSYM("libFileB.so", "__SymbolNameExample", FunctionExample, old_FunctionExample);
-HOOKSYM_NO_ORIG("libFileB.so", "__SymbolNameExample", FunctionExample);
+HOOK("libFileB.so", "__SymbolNameExample", FunctionExample, old_FunctionExample);
+HOOK_NO_ORIG("libFileB.so", "__SymbolNameExample", FunctionExample);
 ```
+
+#### Appearance and texts of the menu
+
+- Themes: `THEMES` in `Menu.java`, and the names in `SettingsList` (`Menu.cpp`), in the same order
+- Languages: `Lang.java`

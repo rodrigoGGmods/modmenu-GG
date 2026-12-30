@@ -1,72 +1,69 @@
 #include "obfuscate.h"
 #include "Utils.hpp"
+#include <atomic>
+#include <mutex>
+#include <sstream>
 
-std::map<std::string, uintptr_t> lib_links;
-bool mainLibLoaded = false;
+//Used by both the UI thread and hack_thread
+static std::map<std::string, uintptr_t> lib_links;
+static std::mutex lib_links_mutex;
+static std::atomic<bool> mainLibLoaded(false);
 
+/// base address of the library, or 0 if it is not loaded yet
 uintptr_t getLibraryAddress(const char *libraryName) {
-    if (!lib_links.count(libraryName)) {
-        xdl_info_t info;
-        void *handle = xdl_open(libraryName, XDL_DEFAULT);
-        memset(&info, 0, sizeof(xdl_info_t));
-        if (0 > xdl_info(handle, XDL_DI_DLINFO, &info)) {
-            LOGI(OBFUSCATE(">>> xdl_info(XDL_DI_DLINFO, %llx" ") : FAILED"), (uintptr_t) handle);
-            xdl_close(handle);
-            return 0;
-        } else {
-            lib_links[libraryName] = (uintptr_t) info.dli_fbase;
-            xdl_close(handle);
-        }
+    std::lock_guard<std::mutex> lock(lib_links_mutex);
+    auto it = lib_links.find(libraryName);
+    if (it != lib_links.end()) return it->second;
+
+    void *handle = xdl_open(libraryName, XDL_DEFAULT);
+    if (handle == nullptr) return 0;
+
+    xdl_info_t info{};
+    int res = xdl_info(handle, XDL_DI_DLINFO, &info);
+    xdl_close(handle);
+    if (res < 0) {
+        LOGE(OBFUSCATE("xdl_info failed for %s"), libraryName);
+        return 0;
     }
-    return lib_links[libraryName];
+    return lib_links[libraryName] = (uintptr_t) info.dli_fbase;
 }
 
-void* getSymAddress(const char *libraryName, const char *SymName, bool relative) {
-    xdl_info_t info;
+/// address of the symbol, or nullptr if it was not found
+void* getSymAddress(const char *libraryName, const char *SymName) {
     void *handle = xdl_open(libraryName, XDL_DEFAULT);
     if (handle == nullptr) {
         LOGE(OBFUSCATE("xdl_open failed for %s"), libraryName);
         return nullptr;
     }
 
-    memset(&info, 0, sizeof(xdl_info_t));
-    if (0 > xdl_info(handle, XDL_DI_DLINFO, &info)) {
-        LOGE(OBFUSCATE(">>> getsym_xdl_info(XDL_DI_DLINFO, %llx, %s" ") : FAILED"), (uintptr_t) handle, SymName);
-    }
-
     void *symbol_addr = xdl_sym(handle, SymName, nullptr); // lookup "dynamic link symbols" in .dynsym
-
-    if (symbol_addr == nullptr) {
-        LOGW(OBFUSCATE(">>> !xdl_sym -> xdl_dsym..."));
+    if (symbol_addr == nullptr)
         symbol_addr = xdl_dsym(handle, SymName, nullptr); // lookup "debugging symbols" in .symtab and ".symtab in .gnu_debugdata
-    }
 
     xdl_close(handle);
-
-    if (relative) {
-        return (void*)((uintptr_t) symbol_addr - (uintptr_t) info.dli_fbase);
-    } else return symbol_addr;
+    if (symbol_addr == nullptr) LOGE(OBFUSCATE("Symbol %s not found in %s"), SymName, libraryName);
+    return symbol_addr;
 }
 
 void* getAbsAddress(const char *libraryName, uintptr_t relativeAddr) {
-    if (!lib_links.count(libraryName)) {
-        lib_links[libraryName] = getLibraryAddress(libraryName);
+    uintptr_t base = getLibraryAddress(libraryName);
+    if (base == 0) {
+        LOGE(OBFUSCATE("%s is not loaded"), libraryName);
+        return nullptr;
     }
-    if (!lib_links.count(libraryName)) return nullptr;
-    return (void*)(lib_links[libraryName] + relativeAddr);
+    return (void*)(base + relativeAddr);
 }
 
+/// returns an empty text if the root was not found
 std::string getRelativeAddress(const char *libraryName, const char *rootOffset, const char *addOffset) {
-    uintptr_t offset = str2offset(rootOffset);
-    uintptr_t offset2 = str2offset(addOffset);
-
-    uintptr_t result;
-
-    if (offset != 0) {
-        result = offset + offset2;
-    } else {
-        result = (uintptr_t)getSymAddress(libraryName, rootOffset, true) + offset2;
+    uintptr_t result = str2offset(rootOffset);
+    if (result == 0) {
+        auto symbol = (uintptr_t) getSymAddress(libraryName, rootOffset);
+        uintptr_t base = getLibraryAddress(libraryName);
+        if (symbol == 0 || base == 0) return "";
+        result = symbol - base;
     }
+    result += str2offset(addOffset);
 
     std::stringstream ss;
     ss << OBFUSCATE("0x") << std::hex << std::uppercase << result;
@@ -79,7 +76,7 @@ void* getAbsoluteAddress(const char *libraryName, const char *relative) {
     if(offset != 0) {
         return getAbsAddress(libraryName, offset);
     } else {
-        return getSymAddress(libraryName, relative, false);
+        return getSymAddress(libraryName, relative);
         // ElfScanner is still available... you can use it for advanced searches
     }
 }
@@ -93,10 +90,10 @@ bool isLibraryLoaded(const char *libraryName) {
     FILE *fp = fopen(OBFUSCATE("/proc/self/maps"), OBFUSCATE("rt"));
     if (fp != nullptr) {
         while (fgets(line, sizeof(line), fp)) {
-            std::string a = line;
             if (strstr(line, libraryName)) {
                 // LOGI(OBFUSCATE("main library (%s) loaded: 0x%llx"), libraryName, getLibraryAddress(libraryName));
                 mainLibLoaded = true;
+                fclose(fp);
                 return true;
             }
         }
@@ -105,20 +102,10 @@ bool isLibraryLoaded(const char *libraryName) {
     return false;
 }
 
+/// "0x1234" or "1234" to a number. Returns 0 if the text is not entirely a hex number,
+/// so symbols like "add_score" are not mistaken for the offset 0xADD
 uintptr_t str2offset(const char *c) {
-    int base = 16;
-    // See if this function catches all possibilities.
-    // If it doesn't, the function would have to be amended
-    // whenever you add a combination of architecture and
-    // compiler that is not yet addressed.
-    static_assert(sizeof(uintptr_t) == sizeof(unsigned long)
-                  || sizeof(uintptr_t) == sizeof(unsigned long long));
-
-    // Now choose the correct function ...
-    if (sizeof(uintptr_t) == sizeof(unsigned long)) {
-        return strtoul(c, nullptr, base);
-    }
-
-    // All other options exhausted, sizeof(uintptr_t) == sizeof(unsigned long long))
-    return strtoull(c, nullptr, base);
+    char *end = nullptr;
+    uintptr_t offset = strtoull(c, &end, 16);
+    return (end != c && *end == '\0') ? offset : 0;
 }

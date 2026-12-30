@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Looper;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -32,7 +33,9 @@ public final class CrashHandler {
 
     /// Due to changes in access to application folders and to maintain convenience, the path has been changed to: android/media/PACKAGE/files/LOG_DIR.
     /// This path should be accessible on all devices
-    public static void init(final Context context) {
+    public static synchronized void init(final Context context) {
+        //Installing it twice would make the handler call itself
+        if (appContext != null) return;
         appContext = context.getApplicationContext();
         defaultHandler = Thread.getDefaultUncaughtExceptionHandler();
 
@@ -138,16 +141,6 @@ public final class CrashHandler {
         throwable.printStackTrace(pw);
         report.append(sw.toString());
 
-        // Cause chain
-        Throwable cause = throwable.getCause();
-        int depth = 0;
-        while (cause != null && depth < 10) {
-            report.append("\nCaused by: ");
-            cause.printStackTrace(pw);
-            cause = cause.getCause();
-            depth++;
-        }
-
         // Thread dump
         report.append("\n\n=============== ALL THREADS ===============\n");
         Map<Thread, StackTraceElement[]> allThreads = Thread.getAllStackTraces();
@@ -204,7 +197,7 @@ public final class CrashHandler {
     }
 
     private static void showCrashNotification(File crashFile) {
-        String message;
+        final String message;
 
         if (crashFile != null && crashFile.exists()) {
             String shortPath = getDisplayPath(crashFile);
@@ -213,7 +206,15 @@ public final class CrashHandler {
             message = "CRASH! Could not save log.";
         }
 
-        Toast.makeText(appContext, message, Toast.LENGTH_LONG).show();
+        //The crashed thread can't show anything anymore, so use a new one
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                Looper.prepare();
+                Toast.makeText(appContext, message, Toast.LENGTH_LONG).show();
+                Looper.loop();
+            }
+        }).start();
     }
 
     private static String getAppVersion() {
@@ -253,7 +254,7 @@ public final class CrashHandler {
             Arrays.sort(logs, (f1, f2) ->
                     Long.compare(f2.lastModified(), f1.lastModified()));
 
-            for (int i = 10; i < logs.length; i++) {
+            for (int i = 5; i < logs.length; i++) {
                 if (!logs[i].delete()) {
                     Log.w(TAG, "Failed to delete old log: " + logs[i].getName());
                 }

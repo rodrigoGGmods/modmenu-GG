@@ -23,4 +23,5 @@
 -keepclassmembers class ** {
    public static void Start (***);
 }
--keep public class com.android.support.MainActivity
+# Called by the native code or by the smali of the game
+-keep class com.android.support.** { *; }

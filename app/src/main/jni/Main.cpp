@@ -32,7 +32,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
 
     const char *features[] = {
             OBFUSCATE("Toggle_No death"),
-            OBFUSCATE("Button_Start Invcibility (30 sec duration)"),
+            OBFUSCATE("Button_Start Invincibility (30 sec duration)"),
             OBFUSCATE("SeekBar_Score multiplier_1_100"),
             OBFUSCATE("SeekBar_Coins multiplier_1_1000"),
             OBFUSCATE("Category_Examples"), //Not counted
@@ -194,13 +194,13 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
 }
 
 //CharacterPlayer
-void (*StartInvcibility)(void *instance, float duration);
+void (*StartInvincibility)(void *instance, float duration);
 
 void (*old_Update)(void *instance);
 void Update(void *instance) {
     if (instance != nullptr) {
-        if (btnPressed) {
-            StartInvcibility(instance, 30);
+        if (btnPressed && StartInvincibility != nullptr) {
+            StartInvincibility(instance, 30);
             btnPressed = false;
         }
     }
@@ -220,7 +220,7 @@ install_hook_name(AddScore, void *, void *instance, int score) {
     // default any actions
 
     // use orig_ for call original function
-    return orig_AddScore(instance, score + scoreMul);
+    return orig_AddScore(instance, score * scoreMul);
 }
 
 void (*old_AddCoins)(void *instance, int count);
@@ -241,8 +241,8 @@ void hack_thread() {
     // You can modify the "Active ABI" in "Build Variants" to switch to another architecture for parsing.
 #if defined(__aarch64__)
     //Il2Cpp: Use RVA offset
-    StartInvcibility = (void (*)(void *, float)) getAbsoluteAddress(targetLibName, OBFUSCATE("0x107A3BC"));
-    StartInvcibility = (void (*)(void *, float)) getAbsoluteAddress(targetLibName, OBFUSCATE("_characterPlayer_Update"));
+    StartInvincibility = (void (*)(void *, float)) getAbsoluteAddress(targetLibName, OBFUSCATE("0x107A3BC"));
+    StartInvincibility = (void (*)(void *, float)) getAbsoluteAddress(targetLibName, OBFUSCATE("_characterPlayer_Update"));
 
     HOOK(targetLibName, "0x107A2FC", AddCoins, old_AddCoins);
 

@@ -14,6 +14,14 @@
 #include "Menu/Jni.hpp"
 #include "Includes/Logger.h"
 
+//Calling JNI functions with a pending Java exception aborts the whole game
+static void clearException(JNIEnv *env) {
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+}
+
 void Dialog(JNIEnv *env, jobject context, const char *title, const char *message, const char *openBtn, const char *closeBtn, int sec, const char *url) {
     jclass dialogHelperClass = env->FindClass(OBFUSCATE("com/android/support/DialogHelper"));
     jmethodID showMethod = env->GetStaticMethodID(dialogHelperClass, OBFUSCATE("showDialogWithLink"),
@@ -21,12 +29,13 @@ void Dialog(JNIEnv *env, jobject context, const char *title, const char *message
 
     jstring jTitle = env->NewStringUTF(title);
     jstring jMessage = env->NewStringUTF(message);
-    jstring jOpen = env->NewStringUTF(openBtn);
+    jstring jOpen = openBtn ? env->NewStringUTF(openBtn) : nullptr;
     jstring jClose = env->NewStringUTF(closeBtn);
     jint jSec = sec;
-    jstring jUrl = env->NewStringUTF(url);
+    jstring jUrl = url ? env->NewStringUTF(url) : nullptr;
 
     env->CallStaticVoidMethod(dialogHelperClass, showMethod, context, jTitle, jMessage, jOpen, jClose, jSec, jUrl);
+    clearException(env);
 
     env->DeleteLocalRef(jTitle);
     env->DeleteLocalRef(jMessage);
@@ -69,11 +78,7 @@ void startService(JNIEnv *env, jobject ctx){
     jobject intent = env->NewObject(intentClass,newIntent,ctx,actionString);
     jmethodID startActivityMethodId = env->GetMethodID(native_context, OBFUSCATE("startService"), OBFUSCATE("(Landroid/content/Intent;)Landroid/content/ComponentName;"));
     env->CallObjectMethod(ctx, startActivityMethodId, intent);
-}
-
-void *exit_thread(void *) {
-    sleep(5);
-    exit(0);
+    clearException(env);
 }
 
 int get_api_sdk(JNIEnv* env) {
@@ -89,11 +94,12 @@ void startActivityPermisson(JNIEnv *env, jobject ctx){
     jmethodID pack = env->GetMethodID(native_context, OBFUSCATE("getPackageName"),OBFUSCATE("()Ljava/lang/String;"));
     jstring packageName = static_cast<jstring>(env->CallObjectMethod(ctx, pack));
 
-    const char *pkg = env->GetStringUTFChars(packageName, 0);
+    const char *pkg = env->GetStringUTFChars(packageName, nullptr);
 
     std::stringstream strpkg;
     strpkg << OBFUSCATE("package:");
     strpkg << pkg;
+    env->ReleaseStringUTFChars(packageName, pkg);
     std::string pakg = strpkg.str();
 
     jclass Uri = env->FindClass(OBFUSCATE("android/net/Uri"));
@@ -119,12 +125,9 @@ void CheckOverlayPermission(JNIEnv *env, jclass thiz, jobject ctx){
         jmethodID canDraw =env->GetStaticMethodID(Settings, OBFUSCATE("canDrawOverlays"), OBFUSCATE("(Landroid/content/Context;)Z"));
         if (!env->CallStaticBooleanMethod(Settings, canDraw, ctx)){
             Toast(env,ctx,OBFUSCATE("Overlay permission is required in order to show mod menu."),1);
-            Toast(env,ctx,OBFUSCATE("Overlay permission is required in order to show mod menu."),1);
             startActivityPermisson(env, ctx);
-
-            pthread_t ptid;
-            pthread_create(&ptid, NULL, exit_thread, NULL);
-            return;
+            clearException(env); //Some devices don't have this screen
+            return; //Main.java starts the menu when the permission is granted
         }
     }
 

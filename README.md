@@ -1,27 +1,64 @@
+# ModMenu GG
 
-# Introduction
-![GitHub](https://img.shields.io/github/license/LGLTeam/Android-Mod-Menu?style=flat-square)
+[![Build](https://github.com/rodrigoGGmods/modmenu-GG/actions/workflows/build.yml/badge.svg)](https://github.com/rodrigoGGmods/modmenu-GG/actions/workflows/build.yml)
+![License](https://img.shields.io/badge/license-GPL--3.0-blue)
 
-Floating mod menu for il2cpp and other native android games. KittyMemory, Dobby, xDL and basic string obfuscator (AY obfuscator) included. Assets are stored as base64 in cpp and does not need to be stored under assets folder.
+**Versão modificada do [LGL Mod Menu](https://github.com/LGLTeam/Android-Mod-Menu), criado pela LGLTeam. Todo o crédito do projeto original é deles.**
 
-Support Android 4.4.x up to Android 16. ARMv7 and ARM64 are supported.
+[Português](#português) | [English](#english)
 
-![](Intro.gif)
+![](Docs/Images/GG/menu.png)
 
-# Known bug
-- Spinner does not show on some devices running Android 11. Should work again on Android 12
-- On some games, menu is using old layout such as Kitkat or Gingerbread when launched without permission. We have not found a way to fix it.
+## Português
 
-# Getting started
- 
-See "Docs" folder
+Modelo de menu flutuante para jogos Android il2cpp e nativos, com KittyMemory, Dobby, xDL e ofuscação de textos. Este projeto é uma base para programadores: os recursos que aparecem no app são exemplos, e você precisa colocar os seus.
 
-# Need help
+### Testar
 
-If you have an issue with Hooking and game crashes, you should go to the **support forums**. Here there are no teachers who can help you with such issues.
+1. Baixe o APK em [Releases](https://github.com/rodrigoGGmods/modmenu-GG/releases/latest)
+2. Instale, abra e permita a sobreposição a outros apps
+3. Volte para o app: o menu abre sozinho
 
-# Credits
-Thanks to the following individuals whose code helped me develop this mod menu
+O APK mostra só o menu, sem nenhum jogo. Encontrou um problema? Abra uma [issue](https://github.com/rodrigoGGmods/modmenu-GG/issues) com o modelo do aparelho e a versão do Android.
+
+### O que mudou
+
+- Corrigido o fechamento ao abrir com permissão de sobreposição
+- Visual novo, com 5 temas e opacidade do ícone
+- Menu em português ou inglês, conforme o idioma do aparelho
+- Botões `-` e `+` nos controles deslizantes, e opção de restaurar tudo
+- O menu lembra a posição e não sai da tela
+- Patches e hooks com endereço errado não derrubam mais o jogo
+- Suporte a páginas de memória de 16 KB (Android 15+)
+
+Lista completa no [CHANGELOG](CHANGELOG.md).
+
+### Compilar
+
+Precisa de JDK 17 e do Android SDK. A pasta do projeto **não pode ter espaços** no caminho (limitação do NDK).
+
+```
+./gradlew assembleRelease
+```
+
+Os recursos ficam em `app/src/main/jni/Main.cpp`. Os guias estão na pasta [Docs](Docs) (em inglês).
+
+## English
+
+Floating mod menu template for il2cpp and other native Android games. KittyMemory, Dobby, xDL and string obfuscation included. This is a base for developers: the features in the app are examples, to be replaced with yours.
+
+- **Try it:** install the APK from [Releases](https://github.com/rodrigoGGmods/modmenu-GG/releases/latest), allow drawing over other apps and go back to the app. It only shows the menu, without any game
+- **Build it:** JDK 17 and Android SDK, in a path without spaces, then `./gradlew assembleRelease`
+- **Use it:** see the [Docs](Docs) folder. Features are in `app/src/main/jni/Main.cpp`
+- **What changed:** see the [CHANGELOG](CHANGELOG.md)
+
+Android 5.0 or newer, ARMv7 and ARM64.
+
+## Credits
+
+* **[LGLTeam](https://github.com/LGLTeam/Android-Mod-Menu) - Original project** and its contributors
+
+Credits of the original project:
 
 * Octowolve/Escanor - Mod menu: https://github.com/z3r0Sec/Substrate-Template-With-Mod-Menu
 * VanHoevenTR - Mod menu - https://github.com/LGLTeam/VanHoevenTR_Android_Mod_Menu
@@ -31,12 +68,10 @@ Thanks to the following individuals whose code helped me develop this mod menu
 * jmpews - https://github.com/jmpews/Dobby
 * And everyone else who provided input and contributions to this project!
 
-# License
-**GNU General Public License 3**
+## License
 
-# Disclaimer
-This project is for Educational Use only. We do not condone this project being used to gain an advantage against other people. This project was made for fun. If you are using this project for modding/hacking PU*G, C*DM, and any other Tencent games, we ask you to STOP immediately!
+[GNU General Public License 3](LICENSE), the same as the original. If you distribute a modified version, you must also provide its source code under this license and keep the credits.
 
-Do not buy any source codes on Telegram even if the author can be trusted, there is always a risk getting scammed. We will not be responsible for that. This project is always FREE to use
+## Disclaimer
 
-Telegram: https://t.me/LGLTeams
+For educational use only. Do not use it to gain an advantage against other people in online games. Only modify apps that you are allowed to. This project is free: do not buy it from anyone.

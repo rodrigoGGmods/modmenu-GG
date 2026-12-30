@@ -1,41 +1,44 @@
 //Please don't replace listeners with lambda!
+//
+//Based on LGL Mod Menu by LGLTeam and contributors (https://github.com/LGLTeam/Android-Mod-Menu), GPL-3.0
+//Modified by rodrigoGGmods in December 2026. See CHANGELOG.md
 
 package com.android.support;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Service;
 import android.content.Context;
 import android.content.DialogInterface;
-import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import android.text.Html;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.method.DigitsKeyListener;
 import android.util.Base64;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
-import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
@@ -48,15 +51,12 @@ import android.widget.RadioGroup;
 import android.widget.RelativeLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
-import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.util.Arrays;
-import java.util.LinkedList;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
@@ -68,42 +68,56 @@ public class Menu {
     //********** Here you can easly change the menu appearance **********//
     public static final String TAG = "Mod_Menu"; //Tag for logcat
 
-    int TEXT_COLOR = Color.parseColor("#82CAFD");
-    int TEXT_COLOR_2 = Color.parseColor("#FFFFFF");
-    int BTN_COLOR = Color.parseColor("#1C262D");
-    int MENU_BG_COLOR = Color.parseColor("#EE1C2A35"); //#AARRGGBB
-    int MENU_FEATURE_BG_COLOR = Color.parseColor("#DD141C22"); //#AARRGGBB
+    //Accent color of each theme, in the same order as the "Theme" list in SettingsList (Menu.cpp)
+    static final int[] THEMES = {
+            Color.parseColor("#4FC3F7"), //Cyan
+            Color.parseColor("#66E08A"), //Green
+            Color.parseColor("#B79CFF"), //Purple
+            Color.parseColor("#FF7B7B"), //Red
+            Color.parseColor("#FFC857"), //Gold
+    };
+    int ACCENT_COLOR = THEMES[0];
+
+    int TEXT_COLOR_2 = Color.parseColor("#F2F5F7");
+    int BTN_COLOR = Color.parseColor("#24313B");
+    int MENU_BG_COLOR = Color.parseColor("#F2151C22"); //#AARRGGBB
+    int MENU_FEATURE_BG_COLOR = Color.parseColor("#66000000"); //#AARRGGBB
     int MENU_WIDTH = 290;
     int MENU_HEIGHT = 210;
     int POS_X = 0;
     int POS_Y = 100;
 
-    float MENU_CORNER = 4f;
+    int MENU_CORNER = 12; //dp
+    int BTN_CORNER = 6; //dp
     int ICON_SIZE = 45; //Change both width and height of image
-    float ICON_ALPHA = 0.7f; //Transparent
-    int ToggleON = Color.GREEN;
-    int ToggleOFF = Color.RED;
-    int BtnON = Color.parseColor("#1b5e20");
-    int BtnOFF = Color.parseColor("#7f0000");
+    int ICON_ALPHA = 70; //Opacity in percent. The user can change it in the settings
+    int ToggleOFF = Color.parseColor("#78868F");
+    int BtnON = Color.parseColor("#1B5E20");
+    int BtnOFF = Color.parseColor("#7F1D1D");
     int CategoryBG = Color.parseColor("#2F3D4C");
-    int SeekBarColor = Color.parseColor("#80CBC4");
-    int SeekBarProgressColor = Color.parseColor("#80CBC4");
-    int CheckBoxColor = Color.parseColor("#80CBC4");
-    int RadioColor = Color.parseColor("#FFFFFF");
-    int CollapseColor = Color.parseColor("#232F2C");
-    String NumberTxtColor = "#41c300";
+    int CollapseColor = Color.parseColor("#26343D");
+    int CollapseSubColor = Color.parseColor("#331F2B34");
     //********************************************************************//
+
+    //Settings of the menu. The same numbers are used in SettingsList (Menu.cpp)
+    static final int SAVE_PREFS = -1, AUTO_SIZE = -3, THEME = -4, OPACITY = -5, CLOSE_SETTINGS = -6,
+            RESET = -7, FORCE_LOAD = -100;
+    private static final String KEY_X = "menu_x", KEY_Y = "menu_y";
 
     RelativeLayout mCollapsed, mRootContainer;
     LinearLayout mExpanded, mods, mSettings, mCollapse;
     LinearLayout.LayoutParams scrlLLExpanded, scrlLL;
     WindowManager mWindowManager;
     WindowManager.LayoutParams vmParams;
-    ImageView startimage;
     FrameLayout rootFrame;
     ScrollView scrollView;
-    boolean stopChecking, overlayRequired;
+    boolean stopChecking, iconHidden, featuresLoaded, destroyed;
     Context getContext;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    //Repaint the views which use the accent color when the theme is changed
+    private final List<Runnable> themed = new ArrayList<>();
+    private int themedFixed; //How many of them don't belong to the feature list
 
     //initialize methods from the native library
     native void Init(Context context, TextView title, TextView subTitle);
@@ -120,112 +134,66 @@ public class Menu {
 
     //Here we write the code for our Menu
     // Reference: https://www.androidhive.info/2016/11/android-floating-widget-like-facebook-chat-head/
+    @SuppressLint("ClickableViewAccessibility")
     public Menu(Context context) {
-
         getContext = context;
         Preferences.context = context;
-        rootFrame = new FrameLayout(context); // Global markup
-        rootFrame.setOnTouchListener(onTouchListener());
-        mRootContainer = new RelativeLayout(context); // Markup on which two markups of the icon and the menu itself will be placed
-        mCollapsed = new RelativeLayout(context); // Markup of the icon (when the menu is minimized)
-        mCollapsed.setVisibility(View.VISIBLE);
-        mCollapsed.setAlpha(ICON_ALPHA);
 
-        //********** The box of the mod menu **********
-        mExpanded = new LinearLayout(context); // Menu markup (when the menu is expanded)
-        mExpanded.setVisibility(View.GONE);
-        mExpanded.setBackgroundColor(MENU_BG_COLOR);
-        mExpanded.setOrientation(LinearLayout.VERTICAL);
-        // mExpanded.setPadding(1, 1, 1, 1); //So borders would be visible
-        mExpanded.setLayoutParams(new LinearLayout.LayoutParams(dp(MENU_WIDTH), WRAP_CONTENT));
-        GradientDrawable gdMenuBody = new GradientDrawable();
-        gdMenuBody.setCornerRadius(MENU_CORNER); //Set corner
-        gdMenuBody.setColor(MENU_BG_COLOR); //Set background color
-        gdMenuBody.setStroke(1, Color.parseColor("#32cb00")); //Set border
-        //mExpanded.setBackground(gdMenuBody); //Apply GradientDrawable to it
-
-        //********** The icon to open mod menu **********
-        startimage = new ImageView(context);
-        startimage.setLayoutParams(new RelativeLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
-        int applyDimension = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, ICON_SIZE, context.getResources().getDisplayMetrics()); //Icon size
-        startimage.getLayoutParams().height = applyDimension;
-        startimage.getLayoutParams().width = applyDimension;
-        //startimage.requestLayout();
-        startimage.setScaleType(ImageView.ScaleType.FIT_XY);
-        byte[] decode = Base64.decode(Icon(), 0);
-        startimage.setImageBitmap(BitmapFactory.decodeByteArray(decode, 0, decode.length));
-        ((ViewGroup.MarginLayoutParams) startimage.getLayoutParams()).topMargin = convertDipToPixels(10);
-        //Initialize event handlers for buttons, etc.
-        startimage.setOnTouchListener(onTouchListener());
-        startimage.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View view) {
-                mCollapsed.setVisibility(View.GONE);
-                mExpanded.setVisibility(View.VISIBLE);
+        // Global markup
+        rootFrame = new FrameLayout(context) {
+            @Override
+            protected void onConfigurationChanged(Configuration newConfig) {
+                super.onConfigurationChanged(newConfig);
+                keepOnScreen(); //The screen was rotated
             }
-        });
-
-        //********** The icon in Webview to open mod menu **********
-        WebView wView = new WebView(context); //Icon size width=\"50\" height=\"50\"
-        wView.setLayoutParams(new RelativeLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
-        int applyDimension2 = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, ICON_SIZE, context.getResources().getDisplayMetrics()); //Icon size
-        wView.getLayoutParams().height = applyDimension2;
-        wView.getLayoutParams().width = applyDimension2;
-        wView.loadData("<html>" +
-                "<head></head>" +
-                "<body style=\"margin: 0; padding: 0\">" +
-                "<img src=\"" + IconWebViewData() + "\" width=\"" + ICON_SIZE + "\" height=\"" + ICON_SIZE + "\" >" +
-                "</body>" +
-                "</html>", "text/html", "utf-8");
-        wView.setBackgroundColor(0x00000000); //Transparent
-        wView.setAlpha(ICON_ALPHA);
-        wView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
-        wView.setOnTouchListener(onTouchListener());
-
-        //********** Settings icon **********
-        TextView settings = new TextView(context); //Android 5 can't show ⚙, instead show other icon instead
-        settings.setText(Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M ? "⚙" : "\uD83D\uDD27");
-        settings.setTextColor(TEXT_COLOR);
-        settings.setTypeface(Typeface.DEFAULT_BOLD);
-        settings.setTextSize(20.0f);
-        RelativeLayout.LayoutParams rlsettings = new RelativeLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
-        rlsettings.addRule(ALIGN_PARENT_RIGHT);
-        settings.setLayoutParams(rlsettings);
-        settings.setOnClickListener(new View.OnClickListener() {
-            boolean settingsOpen;
 
             @Override
+            protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+                super.onSizeChanged(w, h, oldw, oldh);
+                keepOnScreen(); //The menu was opened close to a border
+            }
+        };
+        View.OnTouchListener touchListener = onTouchListener();
+        rootFrame.setOnTouchListener(touchListener);
+        mRootContainer = new RelativeLayout(context); // Markup on which two markups of the icon and the menu itself will be placed
+        mCollapsed = new RelativeLayout(context); // Markup of the icon (when the menu is minimized)
+
+        //********** The box of the mod menu **********
+        DisplayMetrics screen = context.getResources().getDisplayMetrics();
+        int shortSide = Math.min(screen.widthPixels, screen.heightPixels);
+        mExpanded = new LinearLayout(context); // Menu markup (when the menu is expanded)
+        mExpanded.setVisibility(View.GONE);
+        mExpanded.setOrientation(LinearLayout.VERTICAL);
+        mExpanded.setLayoutParams(new RelativeLayout.LayoutParams(Math.min(dp(MENU_WIDTH), shortSide), WRAP_CONTENT));
+        mExpanded.setClipToOutline(true); //So the content respects the rounded corners
+
+        //********** Settings icon **********
+        final TextView settings = new TextView(context); //Android 5 can't show ⚙, instead show other icon instead
+        settings.setText(Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? "⚙" : "\uD83D\uDD27");
+        settings.setTypeface(Typeface.DEFAULT_BOLD);
+        settings.setTextSize(22.0f);
+        settings.setPadding(dp(8), 0, dp(4), 0);
+        settings.setContentDescription(Lang.t("Settings"));
+        RelativeLayout.LayoutParams rlsettings = new RelativeLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
+        rlsettings.addRule(ALIGN_PARENT_RIGHT);
+        rlsettings.addRule(RelativeLayout.CENTER_VERTICAL);
+        settings.setLayoutParams(rlsettings);
+        settings.setOnClickListener(new View.OnClickListener() {
+            @Override
             public void onClick(View v) {
-                try {
-                    settingsOpen = !settingsOpen;
-                    if (settingsOpen) {
-                        scrollView.removeView(mods);
-                        scrollView.addView(mSettings);
-                        scrollView.scrollTo(0, 0);
-                    } else {
-                        scrollView.removeView(mSettings);
-                        scrollView.addView(mods);
-                    }
-                } catch (IllegalStateException ignored) {
-                }
+                showSettings(mSettings.getParent() == null);
             }
         });
-
-        //********** Settings **********
-        mSettings = new LinearLayout(context);
-        mSettings.setOrientation(LinearLayout.VERTICAL);
-        featureList(SettingsList(), mSettings);
 
         //********** Title **********
         RelativeLayout titleText = new RelativeLayout(context);
-        titleText.setPadding(10, 5, 10, 5);
-        titleText.setVerticalGravity(16);
+        titleText.setPadding(dp(8), dp(6), dp(6), dp(2));
 
-        TextView title = new TextView(context);
-        title.setTextColor(TEXT_COLOR);
+        final TextView title = new TextView(context);
         title.setTextSize(18.0f);
         title.setGravity(Gravity.CENTER);
         RelativeLayout.LayoutParams rl = new RelativeLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
-        rl.addRule(RelativeLayout.CENTER_HORIZONTAL);
+        rl.addRule(RelativeLayout.CENTER_IN_PARENT);
         title.setLayoutParams(rl);
 
         //********** Sub title **********
@@ -234,78 +202,71 @@ public class Menu {
         subTitle.setMarqueeRepeatLimit(-1);
         subTitle.setSingleLine(true);
         subTitle.setSelected(true);
-        subTitle.setTextColor(TEXT_COLOR);
+        subTitle.setTextColor(Color.LTGRAY);
         subTitle.setTextSize(10.0f);
         subTitle.setGravity(Gravity.CENTER);
-        subTitle.setPadding(0, 0, 0, 5);
+        subTitle.setPadding(dp(8), 0, dp(8), dp(5));
 
         //********** Mod menu feature list **********
         scrollView = new ScrollView(context);
-        //Auto size. To set size manually, change the width and height example 500, 500
-        scrlLL = new LinearLayout.LayoutParams(MATCH_PARENT, dp(MENU_HEIGHT));
-        scrlLLExpanded = new LinearLayout.LayoutParams(mExpanded.getLayoutParams());
-        scrlLLExpanded.weight = 1.0f;
-        scrollView.setLayoutParams(Preferences.isExpanded ? scrlLLExpanded : scrlLL);
         scrollView.setBackgroundColor(MENU_FEATURE_BG_COLOR);
+        //Auto size. To set size manually, change the width and height example 500, 500
+        scrlLL = new LinearLayout.LayoutParams(MATCH_PARENT, Math.min(dp(MENU_HEIGHT), shortSide * 3 / 5));
+        scrlLLExpanded = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1.0f);
         mods = new LinearLayout(context);
         mods.setOrientation(LinearLayout.VERTICAL);
 
         //********** RelativeLayout for buttons **********
         RelativeLayout relativeLayout = new RelativeLayout(context);
-        relativeLayout.setPadding(10, 3, 10, 3);
-        relativeLayout.setVerticalGravity(Gravity.CENTER);
+        relativeLayout.setPadding(dp(4), 0, dp(4), 0);
 
         //**********  Hide/Kill button **********
-        RelativeLayout.LayoutParams lParamsHideBtn = new RelativeLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
-        lParamsHideBtn.addRule(ALIGN_PARENT_LEFT);
-
-        Button hideBtn = new Button(context);
-        hideBtn.setLayoutParams(lParamsHideBtn);
-        hideBtn.setBackgroundColor(Color.TRANSPARENT);
-        hideBtn.setText("HIDE/KILL (Hold)");
-        hideBtn.setTextColor(TEXT_COLOR);
+        final Button hideBtn = bottomButton(Lang.t("HIDE"), ALIGN_PARENT_LEFT);
         hideBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View view) {
-                mCollapsed.setVisibility(View.VISIBLE);
-                mCollapsed.setAlpha(0);
-                mExpanded.setVisibility(View.GONE);
-                Toast.makeText(view.getContext(), "Icon hidden. Remember the hidden icon position", Toast.LENGTH_LONG).show();
+                iconHidden = true;
+                setExpanded(false);
+                toast(Lang.t("Icon hidden. Tap where it was to open the menu"));
             }
         });
+        hideBtn.setContentDescription(Lang.t("HIDE") + ". " + Lang.t("Hold to close the menu"));
         hideBtn.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View view) {
-                Toast.makeText(view.getContext(), "Menu killed", Toast.LENGTH_LONG).show();
-                rootFrame.removeView(mRootContainer);
-                mWindowManager.removeView(rootFrame);
-                return false;
+                toast(Lang.t("Menu closed"));
+                onDestroy();
+                if (getContext instanceof Service) ((Service) getContext).stopSelf();
+                return true;
             }
         });
 
         //********** Close button **********
-        RelativeLayout.LayoutParams lParamsCloseBtn = new RelativeLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
-        lParamsCloseBtn.addRule(ALIGN_PARENT_RIGHT);
-
-        Button closeBtn = new Button(context);
-        closeBtn.setLayoutParams(lParamsCloseBtn);
-        closeBtn.setBackgroundColor(Color.TRANSPARENT);
-        closeBtn.setText("MINIMIZE");
-        closeBtn.setTextColor(TEXT_COLOR);
+        final Button closeBtn = bottomButton(Lang.t("MINIMIZE"), ALIGN_PARENT_RIGHT);
         closeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View view) {
-                mCollapsed.setVisibility(View.VISIBLE);
-                mCollapsed.setAlpha(ICON_ALPHA);
-                mExpanded.setVisibility(View.GONE);
+                iconHidden = false;
+                setExpanded(false);
+            }
+        });
+
+        addThemed(new Runnable() {
+            @Override
+            public void run() {
+                GradientDrawable body = rounded(MENU_BG_COLOR, MENU_CORNER);
+                body.setStroke(dp(1), ACCENT_COLOR);
+                mExpanded.setBackground(body);
+                title.setTextColor(ACCENT_COLOR);
+                settings.setTextColor(ACCENT_COLOR);
+                hideBtn.setTextColor(ACCENT_COLOR);
+                closeBtn.setTextColor(ACCENT_COLOR);
             }
         });
 
         //********** Adding view components **********
         mRootContainer.addView(mCollapsed);
         mRootContainer.addView(mExpanded);
-        if (IconWebViewData() != null) {
-            mCollapsed.addView(wView);
-        } else {
-            mCollapsed.addView(startimage);
-        }
+        View icon = createIcon();
+        icon.setOnTouchListener(touchListener);
+        mCollapsed.addView(icon);
         titleText.addView(title);
         titleText.addView(settings);
         mExpanded.addView(titleText);
@@ -316,13 +277,74 @@ public class Menu {
         relativeLayout.addView(closeBtn);
         mExpanded.addView(relativeLayout);
 
+        //********** Settings **********
+        mSettings = new LinearLayout(context);
+        mSettings.setOrientation(LinearLayout.VERTICAL);
+        featureList(SettingsList(), mSettings, true); //It also loads the saved settings
+        themedFixed = themed.size();
+        scrollView.setLayoutParams(Preferences.isExpanded ? scrlLLExpanded : scrlLL);
+        updateIconAlpha();
+
         Init(context, title, subTitle);
+    }
+
+    private View createIcon() {
+        View icon;
+        String webData = IconWebViewData();
+        if (webData != null) {
+            //********** The icon in Webview to open mod menu **********
+            WebView wView = new WebView(getContext);
+            wView.loadData("<html>" +
+                    "<head></head>" +
+                    "<body style=\"margin: 0; padding: 0\">" +
+                    "<img src=\"" + webData + "\" width=\"" + ICON_SIZE + "\" height=\"" + ICON_SIZE + "\" >" +
+                    "</body>" +
+                    "</html>", "text/html", "utf-8");
+            wView.setBackgroundColor(Color.TRANSPARENT);
+            wView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
+            icon = wView;
+        } else {
+            //********** The icon to open mod menu **********
+            ImageView image = new ImageView(getContext);
+            image.setScaleType(ImageView.ScaleType.FIT_XY);
+            byte[] decode = Base64.decode(Icon(), 0);
+            image.setImageBitmap(BitmapFactory.decodeByteArray(decode, 0, decode.length));
+            icon = image;
+        }
+        icon.setLayoutParams(new RelativeLayout.LayoutParams(dp(ICON_SIZE), dp(ICON_SIZE)));
+        return icon;
+    }
+
+    private Button bottomButton(String text, int side) {
+        RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(WRAP_CONTENT, dp(40));
+        params.addRule(side);
+        Button button = new Button(getContext);
+        button.setLayoutParams(params);
+        button.setBackgroundColor(Color.TRANSPARENT);
+        button.setText(text);
+        button.setTextSize(13);
+        return button;
+    }
+
+    private void showSettings(boolean show) {
+        scrollView.removeAllViews();
+        scrollView.addView(show ? mSettings : mods);
+        scrollView.scrollTo(0, 0);
+    }
+
+    private void setExpanded(boolean expanded) {
+        mCollapsed.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        mExpanded.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        updateIconAlpha();
+    }
+
+    private void updateIconAlpha() {
+        mCollapsed.setAlpha(iconHidden ? 0f : ICON_ALPHA / 100f);
     }
 
     public void ShowMenu() {
         rootFrame.addView(mRootContainer);
 
-        final Handler handler = new Handler();
         handler.postDelayed(new Runnable() {
             boolean viewLoaded = false;
 
@@ -332,47 +354,54 @@ public class Menu {
                 //Comment the if-else code out except startService if you want to run the app and test preferences
                 if (Preferences.loadPref && !IsGameLibLoaded() && !stopChecking) {
                     if (!viewLoaded) {
-                        Category(mods, "Save preferences was been enabled. Waiting for game lib to be loaded...\n\nForce load menu may not apply mods instantly. You would need to reactivate them again");
-                        Button(mods, -100, "Force load menu");
+                        Category(mods, Lang.t("Saved preferences are enabled. Waiting for the game library to load...\n\nIf you force the menu to load, mods may not apply instantly and you may need to activate them again"));
+                        Button(mods, FORCE_LOAD, Lang.t("Force load menu"));
                         viewLoaded = true;
                     }
                     handler.postDelayed(this, 600);
                 } else {
-                    mods.removeAllViews();
-                    featureList(GetFeatureList(), mods);
+                    featuresLoaded = true;
+                    loadFeatures();
                 }
             }
         }, 500);
     }
 
-    @SuppressLint("WrongConstant")
-    public void SetWindowManagerWindowService() {
-        //Variable to check later if the phone supports Draw over other apps permission
-        int iparams = Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O ? 2038 : 2002;
-        vmParams = new WindowManager.LayoutParams(
-                WRAP_CONTENT,
-                WRAP_CONTENT,
-                iparams,
-                8 | FLAG_TRANSLUCENT_STATUS,
-                -3);
-        //params = new WindowManager.LayoutParams(WindowManager.LayoutParams.LAST_APPLICATION_WINDOW, 8, -3);
-        vmParams.gravity = 51;
-        vmParams.x = POS_X;
-        vmParams.y = POS_Y;
-
-        mWindowManager = (WindowManager) getContext.getSystemService(Context.WINDOW_SERVICE);
-        mWindowManager.addView(rootFrame, vmParams);
-
-        overlayRequired = true;
+    private void loadFeatures() {
+        mods.removeAllViews();
+        themed.subList(themedFixed, themed.size()).clear();
+        featureList(GetFeatureList(), mods, false);
     }
 
-    @SuppressLint("WrongConstant")
+    private void resetFeatures() {
+        Preferences.with(getContext).clearFeatures();
+        if (!featuresLoaded) return; //They will be loaded with the defaults later
+        Preferences.applyDefaults = true;
+        try {
+            loadFeatures();
+        } finally {
+            Preferences.applyDefaults = false;
+        }
+    }
+
+    public void SetWindowManagerWindowService() {
+        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        vmParams = new WindowManager.LayoutParams(
+                WRAP_CONTENT,
+                WRAP_CONTENT,
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | FLAG_TRANSLUCENT_STATUS,
+                PixelFormat.TRANSLUCENT);
+        mWindowManager = (WindowManager) getContext.getSystemService(Context.WINDOW_SERVICE);
+        addWindow();
+    }
+
     public void SetWindowManagerActivity() {
         vmParams = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                POS_X,//initialX
-                POS_Y,//initialy
+                WRAP_CONTENT,
+                WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_OVERSCAN |
@@ -380,55 +409,75 @@ public class Menu {
                         WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
                 PixelFormat.TRANSPARENT
         );
-        vmParams.gravity = 51;
-        vmParams.x = POS_X;
-        vmParams.y = POS_Y;
-
         mWindowManager = ((Activity) getContext).getWindowManager();
+        addWindow();
+    }
+
+    private void addWindow() {
+        Preferences prefs = Preferences.with(getContext);
+        vmParams.gravity = Gravity.TOP | Gravity.LEFT;
+        vmParams.x = prefs.readInt(KEY_X, POS_X);
+        vmParams.y = prefs.readInt(KEY_Y, POS_Y);
         mWindowManager.addView(rootFrame, vmParams);
     }
 
+    //Never let the icon or the menu get lost outside of the screen
+    private void keepOnScreen() {
+        rootFrame.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!destroyed && rootFrame.isAttachedToWindow()) moveTo(vmParams.x, vmParams.y);
+            }
+        });
+    }
+
+    private void moveTo(int x, int y) {
+        DisplayMetrics screen = getContext.getResources().getDisplayMetrics();
+        x = Math.max(0, Math.min(x, screen.widthPixels - rootFrame.getWidth()));
+        y = Math.max(0, Math.min(y, screen.heightPixels - rootFrame.getHeight()));
+        if (x == vmParams.x && y == vmParams.y) return;
+        vmParams.x = x;
+        vmParams.y = y;
+        mWindowManager.updateViewLayout(rootFrame, vmParams);
+    }
+
     private View.OnTouchListener onTouchListener() {
+        final int touchSlop = ViewConfiguration.get(getContext).getScaledTouchSlop();
         return new View.OnTouchListener() {
-            final View collapsedView = mCollapsed;
-            final View expandedView = mExpanded;
             private float initialTouchX, initialTouchY;
             private int initialX, initialY;
+            private boolean dragging;
 
+            @SuppressLint("ClickableViewAccessibility")
             public boolean onTouch(View view, MotionEvent motionEvent) {
-                switch (motionEvent.getAction()) {
+                float diffX = motionEvent.getRawX() - initialTouchX;
+                float diffY = motionEvent.getRawY() - initialTouchY;
+                switch (motionEvent.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         initialX = vmParams.x;
                         initialY = vmParams.y;
                         initialTouchX = motionEvent.getRawX();
                         initialTouchY = motionEvent.getRawY();
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                        int rawX = (int) (motionEvent.getRawX() - initialTouchX);
-                        int rawY = (int) (motionEvent.getRawY() - initialTouchY);
-                        mExpanded.setAlpha(1f);
-                        mCollapsed.setAlpha(1f);
-                        //The check for Xdiff <10 && YDiff< 10 because sometime elements moves a little while clicking.
-                        //So that is click event.
-                        if (rawX < 10 && rawY < 10 && isViewCollapsed()) {
-                            //When user clicks on the image view of the collapsed layout,
-                            //visibility of the collapsed layout will be changed to "View.GONE"
-                            //and expanded view will become visible.
-                            try {
-                                collapsedView.setVisibility(View.GONE);
-                                expandedView.setVisibility(View.VISIBLE);
-                            } catch (NullPointerException ignored) {
-                            }
-                        }
+                        dragging = false;
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        mExpanded.setAlpha(0.5f);
-                        mCollapsed.setAlpha(0.5f);
-                        //Calculate the X and Y coordinates of the view.
-                        vmParams.x = initialX + ((int) (motionEvent.getRawX() - initialTouchX));
-                        vmParams.y = initialY + ((int) (motionEvent.getRawY() - initialTouchY));
-                        //Update the layout with new X & Y coordinate
-                        mWindowManager.updateViewLayout(rootFrame, vmParams);
+                        //Sometimes the finger moves a little while clicking, so ignore small moves
+                        if (!dragging && Math.hypot(diffX, diffY) > touchSlop) {
+                            dragging = true;
+                            mExpanded.setAlpha(0.6f);
+                        }
+                        if (dragging) moveTo(initialX + (int) diffX, initialY + (int) diffY);
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        mExpanded.setAlpha(1f);
+                        if (dragging) {
+                            Preferences.with(getContext).writeInt(KEY_X, vmParams.x);
+                            Preferences.with(getContext).writeInt(KEY_Y, vmParams.y);
+                        } else if (motionEvent.getActionMasked() == MotionEvent.ACTION_UP && isViewCollapsed()) {
+                            iconHidden = false;
+                            setExpanded(true);
+                        }
                         return true;
                     default:
                         return false;
@@ -437,134 +486,134 @@ public class Menu {
         };
     }
 
-    private void featureList(String[] listFT, LinearLayout linearLayout) {
-        //Currently looks messy right now. Let me know if you have improvements
+    private void featureList(String[] listFT, LinearLayout linearLayout, boolean isSettings) {
         int featNum, subFeat = 0;
         LinearLayout llBak = linearLayout;
+        mCollapse = null;
 
         for (int i = 0; i < listFT.length; i++) {
             boolean switchedOn = false;
-            //Log.i("featureList", listFT[i]);
             String feature = listFT[i];
-            if (feature.contains("_True")) {
-                switchedOn = true;
-                feature = feature.replaceFirst("_True", "");
-            }
+            //A mistake in one feature must not prevent the others from working
+            try {
+                if (feature.contains("_True")) {
+                    switchedOn = true;
+                    feature = feature.replaceFirst("_True", "");
+                }
 
-            linearLayout = llBak;
-            if (feature.contains("CollapseAdd_")) {
-                //if (collapse != null)
-                linearLayout = mCollapse;
-                feature = feature.replaceFirst("CollapseAdd_", "");
-            }
-            String[] str = feature.split("_");
+                linearLayout = llBak;
+                if (feature.contains("CollapseAdd_")) {
+                    if (mCollapse != null) linearLayout = mCollapse;
+                    feature = feature.replaceFirst("CollapseAdd_", "");
+                }
+                String[] str = feature.split("_");
 
-            //Assign feature number
-            if (TextUtils.isDigitsOnly(str[0]) || str[0].matches("-[0-9]*")) {
-                featNum = Integer.parseInt(str[0]);
-                feature = feature.replaceFirst(str[0] + "_", "");
-                subFeat++;
-            } else {
-                //Subtract feature number. We don't want to count ButtonLink, Category, RichTextView and RichWebView
-                featNum = i - subFeat;
-            }
-            String[] strSplit = feature.split("_");
-            switch (strSplit[0]) {
-                case "Toggle":
-                    Switch(linearLayout, featNum, strSplit[1], switchedOn);
-                    break;
-                case "SeekBar":
-                    SeekBar(linearLayout, featNum, strSplit[1], Integer.parseInt(strSplit[2]), Integer.parseInt(strSplit[3]));
-                    break;
-                case "Button":
-                    Button(linearLayout, featNum, strSplit[1]);
-                    break;
-                case "ButtonOnOff":
-                    ButtonOnOff(linearLayout, featNum, strSplit[1], switchedOn);
-                    break;
-                case "Spinner":
-                    TextView(linearLayout, strSplit[1]);
-                    Spinner(linearLayout, featNum, strSplit[1], strSplit[2]);
-                    break;
-                case "InputText":
-                    InputText(linearLayout, featNum, strSplit[1]);
-                    break;
-                case "InputValue":
-                    if (strSplit.length == 3)
-                        InputNum(linearLayout, featNum, strSplit[2], Integer.parseInt(strSplit[1]));
-                    if (strSplit.length == 2)
-                        InputNum(linearLayout, featNum, strSplit[1], 0);
-                    break;
-                case "InputLValue":
-                    if (strSplit.length == 3)
-                        InputLNum(linearLayout, featNum, strSplit[2], Long.parseLong(strSplit[1]));
-                    if (strSplit.length == 2)
-                        InputLNum(linearLayout, featNum, strSplit[1], 0);
-                    break;
-                case "CheckBox":
-                    CheckBox(linearLayout, featNum, strSplit[1], switchedOn);
-                    break;
-                case "RadioButton":
-                    RadioButton(linearLayout, featNum, strSplit[1], strSplit[2]);
-                    break;
-                case "Collapse":
-                    Collapse(linearLayout, strSplit[1], switchedOn);
+                //Assign feature number
+                if (str[0].matches("-?[0-9]+")) {
+                    featNum = Integer.parseInt(str[0]);
+                    feature = feature.replaceFirst(str[0] + "_", "");
                     subFeat++;
-                    break;
-                case "ButtonLink":
-                    subFeat++;
-                    ButtonLink(linearLayout, strSplit[1], strSplit[2]);
-                    break;
-                case "Category":
-                    subFeat++;
-                    Category(linearLayout, strSplit[1]);
-                    break;
-                case "RichTextView":
-                    subFeat++;
-                    TextView(linearLayout, strSplit[1]);
-                    break;
-                case "RichWebView":
-                    subFeat++;
-                    WebTextView(linearLayout, strSplit[1]);
-                    break;
+                } else {
+                    //Subtract feature number. We don't want to count ButtonLink, Category, RichTextView and RichWebView
+                    featNum = i - subFeat;
+                }
+                String[] strSplit = feature.split("_");
+                if (isSettings) {
+                    for (int j = 1; j < strSplit.length; j++) strSplit[j] = Lang.t(strSplit[j]);
+                }
+                switch (strSplit[0]) {
+                    case "Toggle":
+                        Switch(linearLayout, featNum, strSplit[1], switchedOn);
+                        break;
+                    case "SeekBar":
+                        SeekBar(linearLayout, featNum, strSplit[1], Integer.parseInt(strSplit[2]), Integer.parseInt(strSplit[3]));
+                        break;
+                    case "Button":
+                        Button(linearLayout, featNum, strSplit[1]);
+                        break;
+                    case "ButtonOnOff":
+                        ButtonOnOff(linearLayout, featNum, strSplit[1], switchedOn);
+                        break;
+                    case "Spinner":
+                        Spinner(linearLayout, featNum, strSplit[1], strSplit[2]);
+                        break;
+                    case "InputText":
+                        InputText(linearLayout, featNum, strSplit[1]);
+                        break;
+                    case "InputValue":
+                        if (strSplit.length == 3)
+                            InputNum(linearLayout, featNum, strSplit[2], Integer.parseInt(strSplit[1]), false);
+                        else
+                            InputNum(linearLayout, featNum, strSplit[1], 0, false);
+                        break;
+                    case "InputLValue":
+                        if (strSplit.length == 3)
+                            InputNum(linearLayout, featNum, strSplit[2], Long.parseLong(strSplit[1]), true);
+                        else
+                            InputNum(linearLayout, featNum, strSplit[1], 0, true);
+                        break;
+                    case "CheckBox":
+                        CheckBox(linearLayout, featNum, strSplit[1], switchedOn);
+                        break;
+                    case "RadioButton":
+                        RadioButton(linearLayout, featNum, strSplit[1], strSplit[2]);
+                        break;
+                    case "Collapse":
+                        subFeat++;
+                        Collapse(linearLayout, strSplit[1], switchedOn);
+                        break;
+                    case "ButtonLink":
+                        subFeat++;
+                        //The link itself may have underscores
+                        ButtonLink(linearLayout, strSplit[1], feature.split("_", 3)[2]);
+                        break;
+                    case "Category":
+                        subFeat++;
+                        Category(linearLayout, strSplit[1]);
+                        break;
+                    case "RichTextView":
+                        subFeat++;
+                        TextView(linearLayout, feature.split("_", 2)[1]);
+                        break;
+                    case "RichWebView":
+                        subFeat++;
+                        WebTextView(linearLayout, feature.split("_", 2)[1]);
+                        break;
+                    default:
+                        throw new IllegalArgumentException("Unknown type " + strSplit[0]);
+                }
+            } catch (IndexOutOfBoundsException | IllegalArgumentException e) {
+                Log.e(TAG, "Invalid feature: " + listFT[i], e);
+                TextView(linearLayout, "<font color='#FF7B7B'>" + Lang.t("Invalid feature: ")
+                        + TextUtils.htmlEncode(listFT[i]) + "</font>");
             }
         }
     }
 
     private void Switch(LinearLayout linLayout, final int featNum, final String featName, boolean swiOn) {
         final Switch switchR = new Switch(getContext);
-        ColorStateList buttonStates = new ColorStateList(
-                new int[][]{
-                        new int[]{-android.R.attr.state_enabled},
-                        new int[]{android.R.attr.state_checked},
-                        new int[]{}
-                },
-                new int[]{
-                        Color.BLUE,
-                        ToggleON, // ON
-                        ToggleOFF // OFF
-                }
-        );
-        //Set colors of the switch. Comment out if you don't like it
-        try {
-            switchR.getThumbDrawable().setTintList(buttonStates);
-            switchR.getTrackDrawable().setTintList(buttonStates);
-        } catch (NullPointerException ex) {
-            Log.d(TAG, String.valueOf(ex));
-        }
+        addThemed(new Runnable() {
+            @Override
+            public void run() {
+                ColorStateList states = new ColorStateList(
+                        new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                        new int[]{ACCENT_COLOR, ToggleOFF});
+                switchR.setThumbTintList(states);
+                switchR.setTrackTintList(states);
+            }
+        });
         switchR.setText(featName);
         switchR.setTextColor(TEXT_COLOR_2);
-        switchR.setPadding(10, 5, 0, 5);
+        switchR.setPadding(dp(8), dp(6), dp(6), dp(6));
         switchR.setChecked(Preferences.loadPrefBool(featName, featNum, swiOn));
         switchR.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(CompoundButton compoundButton, boolean bool) {
                 Preferences.changeFeatureBool(featName, featNum, bool);
                 switch (featNum) {
-                    case -1: //Save perferences
-                        Preferences.with(switchR.getContext()).writeBoolean(-1, bool);
-                        if (!bool) Preferences.with(switchR.getContext()).clear(); //Clear perferences if switched off
+                    case SAVE_PREFS:
+                        if (!bool) Preferences.with(getContext).clearFeatures(); //Clear preferences if switched off
                         break;
-                    case -3:
+                    case AUTO_SIZE:
                         Preferences.isExpanded = bool;
                         scrollView.setLayoutParams(bool ? scrlLLExpanded : scrlLL);
                         break;
@@ -575,25 +624,31 @@ public class Menu {
         linLayout.addView(switchR);
     }
 
-    private void SeekBar(LinearLayout linLayout, final int featNum, final String featName, final int min, int max) {
-        int loadedProg = Preferences.loadPrefInt(featName, featNum);
+    private void SeekBar(LinearLayout linLayout, final int featNum, final String featName, final int min, final int max) {
+        int defaultValue = featNum == OPACITY ? ICON_ALPHA : min;
+        final int loaded = Math.max(min, Math.min(max, Preferences.loadPrefInt(featName, featNum, defaultValue)));
+        if (featNum == OPACITY) ICON_ALPHA = loaded;
+
         LinearLayout linearLayout = new LinearLayout(getContext);
-        linearLayout.setPadding(10, 5, 0, 5);
+        linearLayout.setPadding(dp(8), dp(5), dp(4), dp(5));
         linearLayout.setOrientation(LinearLayout.VERTICAL);
-        linearLayout.setGravity(Gravity.CENTER);
 
         final TextView textView = new TextView(getContext);
-        textView.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + ((loadedProg == 0) ? min : loadedProg)));
         textView.setTextColor(TEXT_COLOR_2);
+        showValue(textView, featName, String.valueOf(loaded));
 
-        SeekBar seekBar = new SeekBar(getContext);
-        seekBar.setPadding(25, 10, 35, 10);
-        seekBar.setMax(max);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            seekBar.setMin(min); //setMin for Oreo and above
-        seekBar.setProgress((loadedProg == 0) ? min : loadedProg);
-        seekBar.getThumb().setColorFilter(SeekBarColor, PorterDuff.Mode.SRC_ATOP);
-        seekBar.getProgressDrawable().setColorFilter(SeekBarProgressColor, PorterDuff.Mode.SRC_ATOP);
+        //SeekBar only supports a minimum value since Android 8, so it goes from 0 to (max - min) instead
+        final SeekBar seekBar = new SeekBar(getContext);
+        seekBar.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        seekBar.setMax(max - min);
+        seekBar.setProgress(loaded - min);
+        addThemed(new Runnable() {
+            @Override
+            public void run() {
+                seekBar.setThumbTintList(ColorStateList.valueOf(ACCENT_COLOR));
+                seekBar.setProgressTintList(ColorStateList.valueOf(ACCENT_COLOR));
+            }
+        });
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onStartTrackingTouch(SeekBar seekBar) {
             }
@@ -602,494 +657,323 @@ public class Menu {
             }
 
             public void onProgressChanged(SeekBar seekBar, int i, boolean z) {
-                //if progress is greater than minimum, don't go below. Else, set progress
-                seekBar.setProgress(i < min ? min : i);
-                Preferences.changeFeatureInt(featName, featNum, i < min ? min : i);
-                textView.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + (i < min ? min : i)));
+                int value = min + i;
+                if (featNum == OPACITY) {
+                    ICON_ALPHA = value;
+                    updateIconAlpha();
+                }
+                Preferences.changeFeatureInt(featName, featNum, value);
+                showValue(textView, featName, String.valueOf(value));
             }
         });
-        linearLayout.addView(textView);
-        linearLayout.addView(seekBar);
 
+        //Buttons for precise values, hard to pick with the finger on long ranges
+        LinearLayout row = new LinearLayout(getContext);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(stepButton("−", seekBar, -1));
+        row.addView(seekBar);
+        row.addView(stepButton("+", seekBar, 1));
+
+        linearLayout.addView(textView);
+        linearLayout.addView(row);
         linLayout.addView(linearLayout);
     }
 
-    private void Button(LinearLayout linLayout, final int featNum, final String featName) {
-        final Button button = new Button(getContext);
-        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT);
-        layoutParams.setMargins(7, 5, 7, 5);
-        button.setLayoutParams(layoutParams);
+    private TextView stepButton(String text, final SeekBar seekBar, final int step) {
+        final TextView button = new TextView(getContext);
+        button.setText(text);
+        button.setTextSize(20);
+        button.setGravity(Gravity.CENTER);
+        button.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+        button.setBackground(buttonBackground(BTN_COLOR));
         button.setTextColor(TEXT_COLOR_2);
-        button.setAllCaps(false); //Disable caps to support html
+        button.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                seekBar.setProgress(seekBar.getProgress() + step);
+            }
+        });
+        return button;
+    }
+
+    private void Button(LinearLayout linLayout, final int featNum, final String featName) {
+        Button button = newButton();
         button.setText(Html.fromHtml(featName));
-        button.setBackgroundColor(BTN_COLOR);
         button.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 switch (featNum) {
-
-                    case -6:
-                        scrollView.removeView(mSettings);
-                        scrollView.addView(mods);
+                    case CLOSE_SETTINGS:
+                        showSettings(false);
                         break;
-                    case -100:
+                    case RESET:
+                        DialogHelper.show(getContext, DialogHelper.builder(getContext)
+                                .setMessage(Lang.t("Reset all features to their defaults?"))
+                                .setNegativeButton(Lang.t("Cancel"), null)
+                                .setPositiveButton(Lang.t("OK"), new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface dialog, int which) {
+                                        resetFeatures();
+                                    }
+                                }).create());
+                        break;
+                    case FORCE_LOAD:
                         stopChecking = true;
                         break;
+                    default:
+                        Preferences.changeFeatureInt(featName, featNum, 0);
                 }
-                Preferences.changeFeatureInt(featName, featNum, 0);
             }
         });
-
         linLayout.addView(button);
     }
 
     private void ButtonLink(LinearLayout linLayout, final String featName, final String url) {
-        final Button button = new Button(getContext);
-        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT);
-        layoutParams.setMargins(7, 5, 7, 5);
-        button.setLayoutParams(layoutParams);
-        button.setAllCaps(false); //Disable caps to support html
-        button.setTextColor(TEXT_COLOR_2);
+        Button button = newButton();
         button.setText(Html.fromHtml(featName));
-        button.setBackgroundColor(BTN_COLOR);
         button.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                Intent intent = new Intent(Intent.ACTION_VIEW);
-                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                intent.setData(Uri.parse(url));
-                getContext.startActivity(intent);
+                DialogHelper.openUrlSafely(getContext, url);
             }
         });
         linLayout.addView(button);
     }
 
     private void ButtonOnOff(LinearLayout linLayout, final int featNum, String featName, boolean switchedOn) {
-        final Button button = new Button(getContext);
-        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT);
-        layoutParams.setMargins(7, 5, 7, 5);
-        button.setLayoutParams(layoutParams);
-        button.setTextColor(TEXT_COLOR_2);
-        button.setAllCaps(false); //Disable caps to support html
-
+        final Button button = newButton();
         final String finalfeatName = featName.replace("OnOff_", "");
-        boolean isOn = Preferences.loadPrefBool(featName, featNum, switchedOn);
-        if (isOn) {
-            button.setText(Html.fromHtml(finalfeatName + ": ON"));
-            button.setBackgroundColor(BtnON);
-            isOn = false;
-        } else {
-            button.setText(Html.fromHtml(finalfeatName + ": OFF"));
-            button.setBackgroundColor(BtnOFF);
-            isOn = true;
-        }
-        final boolean finalIsOn = isOn;
+        final boolean loaded = Preferences.loadPrefBool(finalfeatName, featNum, switchedOn);
+        showOnOff(button, finalfeatName, loaded);
         button.setOnClickListener(new View.OnClickListener() {
-            boolean isOn = finalIsOn;
+            boolean isOn = loaded;
 
             public void onClick(View v) {
+                isOn = !isOn;
                 Preferences.changeFeatureBool(finalfeatName, featNum, isOn);
-                //Log.d(TAG, finalfeatName + " " + featNum + " " + isActive2);
-                if (isOn) {
-                    button.setText(Html.fromHtml(finalfeatName + ": ON"));
-                    button.setBackgroundColor(BtnON);
-                    isOn = false;
-                } else {
-                    button.setText(Html.fromHtml(finalfeatName + ": OFF"));
-                    button.setBackgroundColor(BtnOFF);
-                    isOn = true;
-                }
+                showOnOff(button, finalfeatName, isOn);
             }
         });
         linLayout.addView(button);
     }
 
+    private void showOnOff(Button button, String featName, boolean isOn) {
+        button.setText(Html.fromHtml(featName + (isOn ? ": ON" : ": OFF")));
+        button.setBackground(buttonBackground(isOn ? BtnON : BtnOFF));
+    }
+
+    //It opens a dialog instead of using the Spinner view, whose list doesn't show over some games and on some devices
     private void Spinner(LinearLayout linLayout, final int featNum, final String featName, final String list) {
-        Log.d(TAG, "spinner " + featNum + " " + featName + " " + list);
-        final List<String> lists = new LinkedList<>(Arrays.asList(list.split(",")));
+        final String[] items = list.split(",");
+        int loaded = Preferences.loadPrefInt(featName, featNum);
+        if (loaded < 0 || loaded >= items.length) loaded = 0;
+        if (featNum == THEME) setTheme(loaded);
 
-        // Create another LinearLayout as a workaround to use it as a background
-        // to keep the down arrow symbol. No arrow symbol if setBackgroundColor set
-        LinearLayout linearLayout2 = new LinearLayout(getContext);
-        LinearLayout.LayoutParams layoutParams2 = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
-        layoutParams2.setMargins(7, 2, 7, 2);
-        linearLayout2.setOrientation(LinearLayout.VERTICAL);
-        linearLayout2.setBackgroundColor(BTN_COLOR);
-        linearLayout2.setLayoutParams(layoutParams2);
-
-        final Spinner spinner = new Spinner(getContext, Spinner.MODE_DROPDOWN);
-        spinner.setLayoutParams(layoutParams2);
-        spinner.getBackground().setColorFilter(1, PorterDuff.Mode.SRC_ATOP); //trick to show white down arrow color
-        //Creating the ArrayAdapter instance having the list
-        ArrayAdapter aa = new ArrayAdapter(getContext, android.R.layout.simple_spinner_dropdown_item, lists);
-        aa.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        //Setting the ArrayAdapter data on the Spinner'
-        spinner.setAdapter(aa);
-        spinner.setSelection(Preferences.loadPrefInt(featName, featNum));
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parentView, View selectedItemView, int position, long id) {
-                Preferences.changeFeatureInt(spinner.getSelectedItem().toString(), featNum, position);
-                ((TextView) parentView.getChildAt(0)).setTextColor(TEXT_COLOR_2);
-            }
+        final Button button = newButton();
+        showValue(button, featName, items[loaded] + " ▾");
+        final int finalLoaded = loaded;
+        button.setOnClickListener(new View.OnClickListener() {
+            int selected = finalLoaded;
 
             @Override
-            public void onNothingSelected(AdapterView<?> parent) {
+            public void onClick(View v) {
+                AlertDialog dialog = DialogHelper.builder(getContext)
+                        .setTitle(Html.fromHtml(featName))
+                        .setSingleChoiceItems(items, selected, new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int position) {
+                                selected = position;
+                                Preferences.changeFeatureInt(items[position], featNum, position);
+                                showValue(button, featName, items[position] + " ▾");
+                                if (featNum == THEME) setTheme(position);
+                                dialog.dismiss();
+                            }
+                        }).create();
+                DialogHelper.show(getContext, dialog);
             }
         });
-        linearLayout2.addView(spinner);
-        linLayout.addView(linearLayout2);
+        linLayout.addView(button);
     }
 
-    private void InputNum(LinearLayout linLayout, final int featNum, final String featName, final int maxValue) {
-        LinearLayout linearLayout = new LinearLayout(getContext);
-        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT);
-        layoutParams.setMargins(7, 5, 7, 5);
-
-        final Button button = new Button(getContext);
-        int num = Preferences.loadPrefInt(featName, featNum);
-        button.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + num + "</font>"));
-        button.setAllCaps(false);
-        button.setLayoutParams(layoutParams);
-        button.setBackgroundColor(BTN_COLOR);
-        button.setTextColor(TEXT_COLOR_2);
+    //Used by both InputValue (int) and InputLValue (long)
+    private void InputNum(LinearLayout linLayout, final int featNum, final String featName, final long maxValue, final boolean isLong) {
+        final Button button = newButton();
+        long loaded = isLong ? Preferences.loadPrefLong(featName, featNum) : Preferences.loadPrefInt(featName, featNum);
+        showValue(button, featName, String.valueOf(loaded));
         button.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
-                AlertDialog.Builder alertName = new AlertDialog.Builder(getContext);
                 final EditText editText = new EditText(getContext);
-                if (maxValue != 0)
-                    editText.setHint("Max value: " + maxValue);
-                editText.setInputType(InputType.TYPE_CLASS_NUMBER);
+                if (maxValue != 0) editText.setHint(Lang.t("Max value: ") + maxValue);
+                editText.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
                 editText.setKeyListener(DigitsKeyListener.getInstance("0123456789-"));
-                InputFilter[] FilterArray = new InputFilter[1];
-                FilterArray[0] = new InputFilter.LengthFilter(10);
-                editText.setFilters(FilterArray);
-                editText.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                editText.setFilters(new InputFilter[]{new InputFilter.LengthFilter(isLong ? 20 : 11)});
+
+                showInput(Lang.t("Input number"), editText, new Runnable() {
                     @Override
-                    public void onFocusChange(View v, boolean hasFocus) {
-                        InputMethodManager imm = (InputMethodManager) getContext.getSystemService(Context.INPUT_METHOD_SERVICE);
-                        if (hasFocus) {
-                            imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, InputMethodManager.HIDE_IMPLICIT_ONLY);
-                        } else {
-                            imm.toggleSoftInput(InputMethodManager.SHOW_IMPLICIT, 0);
-                        }
-                    }
-                });
-                editText.requestFocus();
-
-                alertName.setTitle("Input number");
-                alertName.setView(editText);
-                LinearLayout layoutName = new LinearLayout(getContext);
-                layoutName.setOrientation(LinearLayout.VERTICAL);
-                layoutName.addView(editText); // displays the user input bar
-                alertName.setView(layoutName);
-
-                alertName.setPositiveButton("OK", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int whichButton) {
-                        int num;
-                        try {
-                            String inp = editText.getText().toString();
-                            num = Integer.parseInt(inp.isEmpty() ? "0" : inp);
-                            if (maxValue != 0 && num >= maxValue)
-                                num = maxValue;
-                        } catch (NumberFormatException ex) {
-                            if (maxValue != 0)
-                                num = maxValue;
-                            else
-                                num = Integer.MAX_VALUE;
-                        }
-
-                        button.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + num + "</font>"));
-                        Preferences.changeFeatureInt(featName, featNum, num);
-                        editText.setFocusable(false);
-                    }
-                });
-
-                alertName.setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int whichButton) {
-                        // dialog.cancel(); // closes dialog
-                        InputMethodManager imm = (InputMethodManager) getContext.getSystemService(Context.INPUT_METHOD_SERVICE);
-                        imm.toggleSoftInput(InputMethodManager.SHOW_IMPLICIT, 0);
-                    }
-                });
-
-                if (overlayRequired) {
-                    AlertDialog dialog = alertName.create(); // display the dialog
-                    Objects.requireNonNull(dialog.getWindow()).setType(Build.VERSION.SDK_INT >= 26 ? 2038 : 2002);
-                    dialog.show();
-                } else {
-                    alertName.show();
-                }
-            }
-        });
-
-        linearLayout.addView(button);
-        linLayout.addView(linearLayout);
-    }
-
-    private void InputLNum(LinearLayout linLayout, final int featNum, final String featName, final long maxValue) {
-        LinearLayout linearLayout = new LinearLayout(getContext);
-        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT);
-        layoutParams.setMargins(7, 5, 7, 5);
-
-        final Button button = new Button(getContext);
-        long num = Preferences.loadPrefLong(featName, featNum);
-        button.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + num + "</font>"));
-        button.setAllCaps(false);
-        button.setLayoutParams(layoutParams);
-        button.setBackgroundColor(BTN_COLOR);
-        button.setTextColor(TEXT_COLOR_2);
-        button.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                AlertDialog.Builder alertName = new AlertDialog.Builder(getContext);
-                final EditText editText = new EditText(getContext);
-                if (maxValue != 0)
-                    editText.setHint("Max value: " + maxValue);
-                editText.setInputType(InputType.TYPE_CLASS_NUMBER);
-                editText.setKeyListener(DigitsKeyListener.getInstance("0123456789-"));
-                InputFilter[] FilterArray = new InputFilter[1];
-                FilterArray[0] = new InputFilter.LengthFilter(20);
-                editText.setFilters(FilterArray);
-                editText.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-                    @Override
-                    public void onFocusChange(View v, boolean hasFocus) {
-                        InputMethodManager imm = (InputMethodManager) getContext.getSystemService(Context.INPUT_METHOD_SERVICE);
-                        if (hasFocus) {
-                            imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, InputMethodManager.HIDE_IMPLICIT_ONLY);
-                        } else {
-                            imm.toggleSoftInput(InputMethodManager.SHOW_IMPLICIT, 0);
-                        }
-                    }
-                });
-                editText.requestFocus();
-
-                alertName.setTitle("Input number");
-                alertName.setView(editText);
-                LinearLayout layoutName = new LinearLayout(getContext);
-                layoutName.setOrientation(LinearLayout.VERTICAL);
-                layoutName.addView(editText); // displays the user input bar
-                alertName.setView(layoutName);
-
-                alertName.setPositiveButton("OK", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int whichButton) {
+                    public void run() {
+                        String input = editText.getText().toString();
                         long num;
                         try {
-                            String inp = editText.getText().toString();
-                            num = Long.parseLong(inp.isEmpty() ? "0" : inp);
-                            if (maxValue != 0 && num >= maxValue)
-                                num = maxValue;
+                            num = input.isEmpty() ? 0 : Long.parseLong(input);
                         } catch (NumberFormatException ex) {
-                            if (maxValue != 0)
-                                num = maxValue;
-                            else
-                                num = Long.MAX_VALUE;
+                            //Either too big or something like "1-2"
+                            if (!input.matches("-?[0-9]+")) {
+                                toast(Lang.t("Invalid number"));
+                                return;
+                            }
+                            num = input.startsWith("-") ? Long.MIN_VALUE : Long.MAX_VALUE;
                         }
+                        if (!isLong) num = Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, num));
+                        if (maxValue != 0) num = Math.min(num, maxValue);
 
-                        button.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + num + "</font>"));
-                        Preferences.changeFeatureLong(featName, featNum, num);
-
-                        editText.setFocusable(false);
+                        showValue(button, featName, String.valueOf(num));
+                        if (isLong) Preferences.changeFeatureLong(featName, featNum, num);
+                        else Preferences.changeFeatureInt(featName, featNum, (int) num);
                     }
                 });
-
-                alertName.setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int whichButton) {
-                        // dialog.cancel(); // closes dialog
-                        InputMethodManager imm = (InputMethodManager) getContext.getSystemService(Context.INPUT_METHOD_SERVICE);
-                        imm.toggleSoftInput(InputMethodManager.SHOW_IMPLICIT, 0);
-                    }
-                });
-
-                if (overlayRequired) {
-                    AlertDialog dialog = alertName.create(); // display the dialog
-                    Objects.requireNonNull(dialog.getWindow()).setType(Build.VERSION.SDK_INT >= 26 ? 2038 : 2002);
-                    dialog.show();
-                } else {
-                    alertName.show();
-                }
             }
         });
-
-        linearLayout.addView(button);
-        linLayout.addView(linearLayout);
+        linLayout.addView(button);
     }
 
     private void InputText(LinearLayout linLayout, final int featNum, final String featName) {
-        LinearLayout linearLayout = new LinearLayout(getContext);
-        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT);
-        layoutParams.setMargins(7, 5, 7, 5);
-
-        final Button button = new Button(getContext);
-
-        String string = Preferences.loadPrefString(featName, featNum);
-        button.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + string + "</font>"));
-
-        button.setAllCaps(false);
-        button.setLayoutParams(layoutParams);
-        button.setBackgroundColor(BTN_COLOR);
-        button.setTextColor(TEXT_COLOR_2);
+        final Button button = newButton();
+        final String loaded = Preferences.loadPrefString(featName, featNum);
+        showValue(button, featName, loaded);
         button.setOnClickListener(new View.OnClickListener() {
+            String current = loaded;
+
             @Override
             public void onClick(View view) {
-                AlertDialog.Builder alertName = new AlertDialog.Builder(getContext);
-
                 final EditText editText = new EditText(getContext);
-                editText.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                editText.setSingleLine(true);
+                editText.setText(current);
+                editText.setSelection(editText.length());
+
+                showInput(Lang.t("Input text"), editText, new Runnable() {
                     @Override
-                    public void onFocusChange(View v, boolean hasFocus) {
-                        InputMethodManager imm = (InputMethodManager) getContext.getSystemService(Context.INPUT_METHOD_SERVICE);
-                        if (hasFocus) {
-                            imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, InputMethodManager.HIDE_IMPLICIT_ONLY);
-                        } else {
-                            imm.toggleSoftInput(InputMethodManager.SHOW_IMPLICIT, 0);
-                        }
+                    public void run() {
+                        current = editText.getText().toString();
+                        showValue(button, featName, current);
+                        Preferences.changeFeatureString(featName, featNum, current);
                     }
                 });
-                editText.requestFocus();
-
-                alertName.setTitle("Input text");
-                alertName.setView(editText);
-                LinearLayout layoutName = new LinearLayout(getContext);
-                layoutName.setOrientation(LinearLayout.VERTICAL);
-                layoutName.addView(editText); // displays the user input bar
-                alertName.setView(layoutName);
-
-                alertName.setPositiveButton("OK", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int whichButton) {
-                        String str = editText.getText().toString();
-                        button.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + str + "</font>"));
-                        Preferences.changeFeatureString(featName, featNum, str);
-                        editText.setFocusable(false);
-                    }
-                });
-
-                alertName.setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int whichButton) {
-                        //dialog.cancel(); // closes dialog
-                        InputMethodManager imm = (InputMethodManager) getContext.getSystemService(Context.INPUT_METHOD_SERVICE);
-                        imm.toggleSoftInput(InputMethodManager.SHOW_IMPLICIT, 0);
-                    }
-                });
-
-
-                if (overlayRequired) {
-                    AlertDialog dialog = alertName.create(); // display the dialog
-                    dialog.getWindow().setType(Build.VERSION.SDK_INT >= 26 ? 2038 : 2002);
-                    dialog.show();
-                } else {
-                    alertName.show();
-                }
             }
         });
+        linLayout.addView(button);
+    }
 
-        linearLayout.addView(button);
-        linLayout.addView(linearLayout);
+    private void showInput(String title, EditText editText, final Runnable onConfirm) {
+        editText.setTextColor(TEXT_COLOR_2);
+        editText.setHintTextColor(Color.GRAY);
+        FrameLayout frame = new FrameLayout(getContext);
+        frame.setPadding(dp(20), dp(8), dp(20), 0);
+        frame.addView(editText);
+
+        AlertDialog dialog = DialogHelper.builder(getContext)
+                .setTitle(title)
+                .setView(frame)
+                .setNegativeButton(Lang.t("Cancel"), null)
+                .setPositiveButton(Lang.t("OK"), new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int whichButton) {
+                        onConfirm.run();
+                    }
+                }).create();
+        editText.requestFocus();
+        if (dialog.getWindow() != null) //Open the keyboard with the dialog, and close it as well
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        DialogHelper.show(getContext, dialog);
     }
 
     private void CheckBox(LinearLayout linLayout, final int featNum, final String featName, boolean switchedOn) {
         final CheckBox checkBox = new CheckBox(getContext);
         checkBox.setText(featName);
         checkBox.setTextColor(TEXT_COLOR_2);
-        checkBox.setButtonTintList(ColorStateList.valueOf(CheckBoxColor));
+        addThemed(new Runnable() {
+            @Override
+            public void run() {
+                checkBox.setButtonTintList(ColorStateList.valueOf(ACCENT_COLOR));
+            }
+        });
         checkBox.setChecked(Preferences.loadPrefBool(featName, featNum, switchedOn));
         checkBox.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                if (checkBox.isChecked()) {
-                    Preferences.changeFeatureBool(featName, featNum, isChecked);
-                } else {
-                    Preferences.changeFeatureBool(featName, featNum, isChecked);
-                }
+                Preferences.changeFeatureBool(featName, featNum, isChecked);
             }
         });
         linLayout.addView(checkBox);
     }
 
-    @SuppressLint("SetTextI18n")
-    private void RadioButton(LinearLayout linLayout, final int featNum, String featName, final String list) {
+    private void RadioButton(LinearLayout linLayout, final int featNum, final String featName, final String list) {
         //Credit: LoraZalora
-        final List<String> lists = new LinkedList<>(Arrays.asList(list.split(",")));
+        final String[] items = list.split(",");
 
         final TextView textView = new TextView(getContext);
-        textView.setText(featName + ":");
         textView.setTextColor(TEXT_COLOR_2);
 
         final RadioGroup radioGroup = new RadioGroup(getContext);
-        radioGroup.setPadding(10, 5, 10, 5);
+        radioGroup.setPadding(dp(8), dp(5), dp(8), dp(5));
         radioGroup.setOrientation(LinearLayout.VERTICAL);
         radioGroup.addView(textView);
 
-        for (int i = 0; i < lists.size(); i++) {
+        for (final String radioName : items) {
             final RadioButton Radioo = new RadioButton(getContext);
-            final String finalfeatName = featName, radioName = lists.get(i);
-            View.OnClickListener first_radio_listener = new View.OnClickListener() {
-                public void onClick(View v) {
-                    textView.setText(Html.fromHtml(finalfeatName + ": <font color='" + NumberTxtColor + "'>" + radioName));
-                    Preferences.changeFeatureInt(finalfeatName, featNum, radioGroup.indexOfChild(Radioo));
-                }
-            };
-            System.out.println(lists.get(i));
-            Radioo.setText(lists.get(i));
+            Radioo.setText(radioName);
             Radioo.setTextColor(Color.LTGRAY);
-            Radioo.setButtonTintList(ColorStateList.valueOf(RadioColor));
-            Radioo.setOnClickListener(first_radio_listener);
+            addThemed(new Runnable() {
+                @Override
+                public void run() {
+                    Radioo.setButtonTintList(ColorStateList.valueOf(ACCENT_COLOR));
+                }
+            });
+            Radioo.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    showValue(textView, featName, radioName);
+                    Preferences.changeFeatureInt(featName, featNum, radioGroup.indexOfChild(Radioo));
+                }
+            });
             radioGroup.addView(Radioo);
         }
 
+        //The first index is 1, because 0 is the text. 0 means nothing was selected yet
         int index = Preferences.loadPrefInt(featName, featNum);
-        if (index > 0) { //Preventing it to get an index less than 1. below 1 = null = crash
-            textView.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + lists.get(index - 1)));
+        if (index > 0 && index <= items.length) {
+            showValue(textView, featName, items[index - 1]);
             ((RadioButton) radioGroup.getChildAt(index)).setChecked(true);
+        } else {
+            showValue(textView, featName, "");
         }
         linLayout.addView(radioGroup);
     }
 
-    @SuppressLint("SetTextI18n")
     private void Collapse(LinearLayout linLayout, final String text, final boolean expanded) {
-        LinearLayout.LayoutParams layoutParamsLL = new LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT);
-        layoutParamsLL.setMargins(0, 5, 0, 0);
+        LinearLayout.LayoutParams layoutParamsLL = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        layoutParamsLL.setMargins(0, dp(3), 0, 0);
 
         LinearLayout collapse = new LinearLayout(getContext);
         collapse.setLayoutParams(layoutParamsLL);
-        collapse.setVerticalGravity(16);
         collapse.setOrientation(LinearLayout.VERTICAL);
 
         final LinearLayout collapseSub = new LinearLayout(getContext);
-        collapseSub.setVerticalGravity(16);
-        collapseSub.setPadding(0, 5, 0, 5);
+        collapseSub.setPadding(0, dp(3), 0, dp(3));
         collapseSub.setOrientation(LinearLayout.VERTICAL);
-        collapseSub.setBackgroundColor(Color.parseColor("#222D38"));
-        collapseSub.setVisibility(View.GONE);
+        collapseSub.setBackgroundColor(CollapseSubColor);
         mCollapse = collapseSub;
 
         final TextView textView = new TextView(getContext);
         textView.setBackgroundColor(CollapseColor);
-        textView.setText("▽ " + text + " ▽");
         textView.setGravity(Gravity.CENTER);
         textView.setTextColor(TEXT_COLOR_2);
         textView.setTypeface(null, Typeface.BOLD);
-        textView.setPadding(0, 20, 0, 20);
-
-        if (expanded) {
-            collapseSub.setVisibility(View.VISIBLE);
-            textView.setText("△ " + text + " △");
-        }
-
+        textView.setPadding(0, dp(9), 0, dp(9));
+        showCollapse(textView, collapseSub, text, expanded);
         textView.setOnClickListener(new View.OnClickListener() {
-            boolean isChecked = expanded;
+            boolean isExpanded = expanded;
 
             @Override
             public void onClick(View v) {
-
-                boolean z = !isChecked;
-                isChecked = z;
-                if (z) {
-                    collapseSub.setVisibility(View.VISIBLE);
-                    textView.setText("△ " + text + " △");
-                    return;
-                }
-                collapseSub.setVisibility(View.GONE);
-                textView.setText("▽ " + text + " ▽");
+                isExpanded = !isExpanded;
+                showCollapse(textView, collapseSub, text, isExpanded);
             }
         });
         collapse.addView(textView);
@@ -1097,14 +981,20 @@ public class Menu {
         linLayout.addView(collapse);
     }
 
+    private void showCollapse(TextView title, View content, String text, boolean expanded) {
+        String arrow = expanded ? "△" : "▽";
+        title.setText(arrow + " " + text + " " + arrow);
+        content.setVisibility(expanded ? View.VISIBLE : View.GONE);
+    }
+
     private void Category(LinearLayout linLayout, String text) {
         TextView textView = new TextView(getContext);
         textView.setBackgroundColor(CategoryBG);
-        textView.setText(Html.fromHtml(text));
+        textView.setText(Html.fromHtml(text.replace("\n", "<br/>")));
         textView.setGravity(Gravity.CENTER);
         textView.setTextColor(TEXT_COLOR_2);
         textView.setTypeface(null, Typeface.BOLD);
-        textView.setPadding(0, 5, 0, 5);
+        textView.setPadding(dp(4), dp(4), dp(4), dp(4));
         linLayout.addView(textView);
     }
 
@@ -1112,26 +1002,77 @@ public class Menu {
         TextView textView = new TextView(getContext);
         textView.setText(Html.fromHtml(text));
         textView.setTextColor(TEXT_COLOR_2);
-        textView.setPadding(10, 5, 10, 5);
+        textView.setPadding(dp(8), dp(4), dp(8), dp(4));
         linLayout.addView(textView);
     }
 
     private void WebTextView(LinearLayout linLayout, String text) {
         WebView wView = new WebView(getContext);
         wView.loadData(text, "text/html", "utf-8");
-        wView.setBackgroundColor(0x00000000); //Transparent
-        wView.setPadding(0, 5, 0, 5);
+        wView.setBackgroundColor(Color.TRANSPARENT);
         wView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
         linLayout.addView(wView);
     }
 
-    private boolean isViewCollapsed() {
-        return rootFrame == null || mCollapsed.getVisibility() == View.VISIBLE;
+    //********** Appearance **********//
+    private void addThemed(Runnable painter) {
+        themed.add(painter);
+        painter.run();
     }
 
-    //For our image a little converter
-    private int convertDipToPixels(int i) {
-        return (int) ((((float) i) * getContext.getResources().getDisplayMetrics().density) + 0.5f);
+    private void setTheme(int index) {
+        if (index < 0 || index >= THEMES.length || ACCENT_COLOR == THEMES[index]) return;
+        ACCENT_COLOR = THEMES[index];
+        for (Runnable painter : themed) painter.run();
+    }
+
+    private Button newButton() {
+        Button button = new Button(getContext);
+        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        layoutParams.setMargins(dp(6), dp(3), dp(6), dp(3));
+        button.setLayoutParams(layoutParams);
+        button.setMinHeight(dp(40));
+        button.setMinimumHeight(dp(40));
+        button.setStateListAnimator(null); //No shadow
+        button.setTextColor(TEXT_COLOR_2);
+        button.setAllCaps(false); //Disable caps to support html
+        button.setBackground(buttonBackground(BTN_COLOR));
+        return button;
+    }
+
+    private GradientDrawable rounded(int color, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color);
+        drawable.setCornerRadius(dp(radius));
+        return drawable;
+    }
+
+    private RippleDrawable buttonBackground(int color) {
+        return new RippleDrawable(ColorStateList.valueOf(Color.parseColor("#40FFFFFF")), rounded(color, BTN_CORNER), null);
+    }
+
+    //Shows "name: value" with the value in the accent color. The name supports HTML, the value doesn't
+    private void showValue(final TextView textView, final String name, String value) {
+        boolean isNew = textView.getTag() == null;
+        textView.setTag(value);
+        Runnable painter = new Runnable() {
+            @Override
+            public void run() {
+                String color = String.format("#%06X", ACCENT_COLOR & 0xFFFFFF);
+                textView.setText(Html.fromHtml(name + ": <font color='" + color + "'>"
+                        + TextUtils.htmlEncode(String.valueOf(textView.getTag())) + "</font>"));
+            }
+        };
+        if (isNew) addThemed(painter);
+        else painter.run();
+    }
+
+    private void toast(String text) {
+        Toast.makeText(getContext, text, Toast.LENGTH_LONG).show();
+    }
+
+    private boolean isViewCollapsed() {
+        return mCollapsed.getVisibility() == View.VISIBLE;
     }
 
     private int dp(int i) {
@@ -1139,14 +1080,13 @@ public class Menu {
     }
 
     public void setVisibility(int view) {
-        if (rootFrame != null) {
-            rootFrame.setVisibility(view);
-        }
+        if (rootFrame.getVisibility() != view) rootFrame.setVisibility(view);
     }
 
     public void onDestroy() {
-        if (rootFrame != null) {
-            mWindowManager.removeView(rootFrame);
-        }
+        if (destroyed) return;
+        destroyed = true;
+        handler.removeCallbacksAndMessages(null);
+        if (mWindowManager != null) mWindowManager.removeView(rootFrame);
     }
 }

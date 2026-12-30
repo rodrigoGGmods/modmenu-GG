@@ -2,20 +2,24 @@ apply plugin: 'com.android.application'
 
 android {
     compileSdkVersion 36
+    ndkVersion '28.2.13676358'
     defaultConfig {
-        applicationId "com.android.support"
+        applicationId "com.rodrigoggmods.modmenu"
         minSdkVersion 21
         targetSdkVersion 36
         versionCode 1
-        versionName "5.1"
+        versionName "1.0.0"
         ndk {
             //noinspection ChromeOsAbiSupport
-            abiFilters 'armeabi-v7a', 'arm64-v8a'
+            //Use -Pabis=x86_64 to test on an emulator
+            abiFilters((project.findProperty('abis') ?: 'armeabi-v7a,arm64-v8a').split(','))
         }
     }
     android.buildFeatures.buildConfig = true
     buildTypes {
         release {
+            //Test key, so the APK can be installed. Use your own key to publish an app
+            signingConfig signingConfigs.debug
             shrinkResources true
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'

@@ -44,17 +44,29 @@ public class Preferences {
         Changes(context, featureNum, featureName, 0, 0, bool, null);
     }
 
+    /** While true, loading a feature also sends its default value to the native code. Used to reset the features */
+    static boolean applyDefaults;
+
+    //Negative numbers are the settings of the menu, which are always saved
+    private static boolean mustLoad(int featureNum) {
+        return loadPref || applyDefaults || featureNum < 0;
+    }
+
     public static int loadPrefInt(String featureName, int featureNum) {
-        if (loadPref) {
-            int value = Preferences.with(context).readInt(featureNum);
-            Changes(context, featureNum, featureName, value , 0, false, null);
+        return loadPrefInt(featureName, featureNum, DEFAULT_INT_VALUE);
+    }
+
+    public static int loadPrefInt(String featureName, int featureNum, int defaultValue) {
+        if (mustLoad(featureNum)) {
+            int value = Preferences.with(context).readInt(featureNum, defaultValue);
+            Changes(context, featureNum, featureName, value, 0, false, null);
             return value;
         }
-        return 0;
+        return defaultValue;
     }
 
     public static long loadPrefLong(String featureName, int featureNum) {
-        if (loadPref) {
+        if (mustLoad(featureNum)) {
             long Lvalue = Preferences.with(context).readLong(String.valueOf(featureNum));
             Changes(context, featureNum, featureName, 0, Lvalue, false, null);
             return Lvalue;
@@ -79,7 +91,7 @@ public class Preferences {
     }
 
     public static String loadPrefString(String featureName, int featureNum) {
-        if (loadPref || featureNum <= 0) {
+        if (mustLoad(featureNum)) {
             String text = Preferences.with(context).readString(featureNum);
             Changes(context, featureNum, featureName, 0,0, false, text);
             return text;
@@ -213,10 +225,14 @@ public class Preferences {
      * @return Returns the stored value of 'what'
      */
     public int readInt(int what) {
+        return readInt(what, DEFAULT_INT_VALUE);
+    }
+
+    public int readInt(int what, int defaultInt) {
         try {
-            return sharedPreferences.getInt(String.valueOf(what), DEFAULT_INT_VALUE);
+            return sharedPreferences.getInt(String.valueOf(what), defaultInt);
         } catch (java.lang.ClassCastException ex) {
-            return 0;
+            return defaultInt;
         }
     }
 
@@ -310,7 +326,11 @@ public class Preferences {
      * @return Returns the stored value of 'what'
      */
     public long readLong(String what) {
-        return sharedPreferences.getLong(what, DEFAULT_LONG_VALUE);
+        try {
+            return sharedPreferences.getLong(what, DEFAULT_LONG_VALUE);
+        } catch (java.lang.ClassCastException ex) {
+            return DEFAULT_LONG_VALUE;
+        }
     }
 
     /**
@@ -494,5 +514,16 @@ public class Preferences {
      */
     public void clear() {
         sharedPreferences.edit().clear().apply();
+    }
+
+    /**
+     * Clear only the values of the features (numbers from 0 up), keeping the settings of the menu
+     */
+    public void clearFeatures() {
+        SharedPreferences.Editor editor = sharedPreferences.edit();
+        for (String key : sharedPreferences.getAll().keySet()) {
+            if (key.matches("[0-9]+")) editor.remove(key);
+        }
+        editor.apply();
     }
 }
