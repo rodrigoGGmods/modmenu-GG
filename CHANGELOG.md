@@ -1,6 +1,6 @@
 # Changelog
 
-Changes made by rodrigoGGmods to [LGLTeam/Android-Mod-Menu](https://github.com/LGLTeam/Android-Mod-Menu) (from commit `60d092d`).
+Changes made by rodrigoGGmods to [LGLTeam/Android-Mod-Menu](https://github.com/LGLTeam/Android-Mod-Menu) (from commit `bdc5184`).
 
 ## 1.0.0 - 2026-12-30
 
